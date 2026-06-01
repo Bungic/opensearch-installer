@@ -1,0 +1,19 @@
+# Local test artifacts
+*.log
+*.tmp
+*.bak
+*.orig
+
+# Editor / OS noise
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Anything secret a user might drop in to test BYO TLS locally
+*.pem
+*.key
+*.crt
+*.csr
+*.p12
+secrets/

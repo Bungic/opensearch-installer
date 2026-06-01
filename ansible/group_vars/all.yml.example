@@ -1,0 +1,44 @@
+---
+# Copy to group_vars/all.yml and edit.
+#
+# This file decides WHAT gets installed. The inventory decides WHERE.
+
+# Mode: "dev" or "prod"
+os_mode: prod
+
+# Topology (prod only): "standalone" (one node) or "cluster" (the inventory's
+# nodes form one cluster). Ignored when os_mode is dev.
+os_topology: cluster
+
+# Cluster node role: "master", "data", or "both". For small clusters use "both".
+os_node_role: both
+
+# Cluster name (cluster mode).
+os_cluster_name: mycluster
+
+# TLS (prod): "generate" (self-signed CA + per-node certs, made for you) or
+# "byo" (bring your own, see the byo vars in the bash README).
+os_tls_mode: generate
+
+# Admin password. Must satisfy OpenSearch rules: >=8 chars, with an uppercase,
+# a lowercase, a digit, and a special character. Put this in Ansible Vault for
+# anything real:  ansible-vault encrypt_string 'S3cure!Pass' --name os_admin_password
+os_admin_password: "ChangeMe!2026"
+
+# --- version selection ------------------------------------------------------
+# "latest" tracks the newest in the channel. Pin a version for reproducible
+# installs, e.g. "3.4.0".
+opensearch_version: latest
+# "3.x" (current) or "2.x" (previous major).
+opensearch_repo_channel: "3.x"
+
+# --- optional ---------------------------------------------------------------
+# Install Dashboards on every node (default true). Set false for dedicated
+# data nodes that don't need a UI.
+install_dashboards: "true"
+
+# Override the JVM heap (MB). Leave unset to auto-size to half of RAM (cap 31GB).
+# os_jvm_heap_mb: 4096
+
+# Override the bind address. Defaults: 127.0.0.1 (dev), 0.0.0.0 (prod).
+# os_bind_addr: "0.0.0.0"

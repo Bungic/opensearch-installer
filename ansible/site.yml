@@ -1,0 +1,200 @@
+---
+# opensearch-installer: Ansible orchestration
+#
+# Drives the SAME install.sh that the interactive path uses, but in
+# non-interactive mode (OS_* environment variables). Ansible's job is the part
+# that's annoying to do by hand: pushing the installer to every node, and for
+# clusters, generating the CA once and distributing it to all nodes before
+# they start.
+#
+# Works for all three modes, selected by group_vars (os_mode / os_topology):
+#   - dev:        single node, demo TLS
+#   - standalone: single node, generated TLS
+#   - cluster:    N nodes, shared generated CA, auto nodes_dn
+#
+# Usage:
+#   ansible-playbook -i inventory.ini site.yml
+#
+# See README.md in this directory for the 3-minute version.
+
+# ---------------------------------------------------------------------------
+# Play 1: ship the installer to every node
+# ---------------------------------------------------------------------------
+- name: Copy installer to all nodes
+  hosts: opensearch
+  become: true
+  gather_facts: true
+  vars:
+    installer_src: "{{ playbook_dir }}/.."
+    installer_dst: /opt/opensearch-installer
+  tasks:
+    - name: Create installer directory
+      ansible.builtin.file:
+        path: "{{ installer_dst }}"
+        state: directory
+        mode: "0755"
+
+    - name: Copy installer files (install.sh, lib/, templates/)
+      ansible.builtin.copy:
+        src: "{{ installer_src }}/{{ item }}"
+        dest: "{{ installer_dst }}/"
+        mode: preserve
+      loop:
+        - install.sh
+        - lib
+        - templates
+
+    - name: Make install.sh executable
+      ansible.builtin.file:
+        path: "{{ installer_dst }}/install.sh"
+        mode: "0755"
+
+# ---------------------------------------------------------------------------
+# Play 2: dev / standalone (single node, no CA distribution needed)
+# ---------------------------------------------------------------------------
+- name: Install single-node (dev or standalone)
+  hosts: opensearch
+  become: true
+  gather_facts: true
+  vars:
+    installer_dst: /opt/opensearch-installer
+  tasks:
+    - name: Run installer (non-interactive)
+      when: os_topology | default('cluster') != 'cluster'
+      ansible.builtin.command:
+        cmd: "{{ installer_dst }}/install.sh"
+      environment:
+        OS_NONINTERACTIVE: "true"
+        OS_MODE: "{{ os_mode }}"
+        OS_TOPOLOGY: "{{ os_topology | default('standalone') }}"
+        OS_TLS_MODE: "{{ os_tls_mode | default('generate') }}"
+        OS_BIND_ADDR: "{{ os_bind_addr | default(omit) }}"
+        OS_JVM_HEAP_MB: "{{ os_jvm_heap_mb | default(omit) }}"
+        OS_ADMIN_PASSWORD: "{{ os_admin_password }}"
+        OPENSEARCH_VERSION: "{{ opensearch_version | default('latest') }}"
+        OPENSEARCH_REPO_CHANNEL: "{{ opensearch_repo_channel | default('3.x') }}"
+        INSTALL_DASHBOARDS: "{{ install_dashboards | default('true') }}"
+      register: single_install
+      changed_when: "'Done.' in single_install.stdout"
+
+    - name: Show installer output
+      when: os_topology | default('cluster') != 'cluster'
+      ansible.builtin.debug:
+        var: single_install.stdout_lines
+
+# ---------------------------------------------------------------------------
+# Play 3: cluster, bootstrap the CA on the first node
+# ---------------------------------------------------------------------------
+- name: Cluster bootstrap first node (generates the shared CA)
+  hosts: opensearch[0]
+  become: true
+  gather_facts: true
+  vars:
+    installer_dst: /opt/opensearch-installer
+    all_node_names: "{{ groups['opensearch'] | join(',') }}"
+    seed_hosts: "{{ groups['opensearch'] | map('extract', hostvars, 'os_node_ip') | join(',') }}"
+    initial_masters: "{{ groups['opensearch'] | join(',') }}"
+  tasks:
+    - name: Run installer on the bootstrap node (creates CA, starts forming)
+      when: os_topology | default('cluster') == 'cluster'
+      ansible.builtin.command:
+        cmd: "{{ installer_dst }}/install.sh"
+      environment:
+        OS_NONINTERACTIVE: "true"
+        OS_MODE: prod
+        OS_TOPOLOGY: cluster
+        OS_NODE_ROLE: "{{ os_node_role | default('both') }}"
+        OS_CLUSTER_NAME: "{{ os_cluster_name }}"
+        OS_NODE_NAME: "{{ inventory_hostname }}"
+        OS_NODE_IP: "{{ os_node_ip }}"
+        OS_ALL_NODE_NAMES: "{{ all_node_names }}"
+        OS_INITIAL_MASTERS: "{{ initial_masters }}"
+        OS_SEED_HOSTS: "{{ seed_hosts }}"
+        OS_TLS_MODE: generate
+        OS_BIND_ADDR: "{{ os_bind_addr | default(omit) }}"
+        OS_JVM_HEAP_MB: "{{ os_jvm_heap_mb | default(omit) }}"
+        OS_ADMIN_PASSWORD: "{{ os_admin_password }}"
+        OPENSEARCH_VERSION: "{{ opensearch_version | default('latest') }}"
+        OPENSEARCH_REPO_CHANNEL: "{{ opensearch_repo_channel | default('3.x') }}"
+        INSTALL_DASHBOARDS: "{{ install_dashboards | default('true') }}"
+      register: bootstrap_install
+      changed_when: "'Done.' in bootstrap_install.stdout"
+
+    - name: Fetch the generated CA to the controller (temporary)
+      when: os_topology | default('cluster') == 'cluster'
+      ansible.builtin.fetch:
+        src: "/etc/opensearch/certs/{{ item }}"
+        dest: "/tmp/opensearch-ca/{{ item }}"
+        flat: true
+      loop:
+        - ca.pem
+        - ca.key
+
+# ---------------------------------------------------------------------------
+# Play 4: cluster, the remaining nodes (receive CA, then install)
+# ---------------------------------------------------------------------------
+- name: Cluster join the remaining nodes
+  hosts: opensearch[1:]
+  become: true
+  gather_facts: true
+  vars:
+    installer_dst: /opt/opensearch-installer
+    all_node_names: "{{ groups['opensearch'] | join(',') }}"
+    seed_hosts: "{{ groups['opensearch'] | map('extract', hostvars, 'os_node_ip') | join(',') }}"
+    initial_masters: "{{ groups['opensearch'] | join(',') }}"
+  tasks:
+    - name: Pre-create the certs directory (before the package exists)
+      when: os_topology | default('cluster') == 'cluster'
+      ansible.builtin.file:
+        path: /etc/opensearch/certs
+        state: directory
+        mode: "0750"
+
+    - name: Push the shared CA from the controller
+      when: os_topology | default('cluster') == 'cluster'
+      ansible.builtin.copy:
+        src: "/tmp/opensearch-ca/{{ item.name }}"
+        dest: "/etc/opensearch/certs/{{ item.name }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - { name: ca.pem, mode: "0644" }
+        - { name: ca.key, mode: "0600" }
+
+    - name: Run installer (detects the existing CA, signs a node cert)
+      when: os_topology | default('cluster') == 'cluster'
+      ansible.builtin.command:
+        cmd: "{{ installer_dst }}/install.sh"
+      environment:
+        OS_NONINTERACTIVE: "true"
+        OS_MODE: prod
+        OS_TOPOLOGY: cluster
+        OS_NODE_ROLE: "{{ os_node_role | default('both') }}"
+        OS_CLUSTER_NAME: "{{ os_cluster_name }}"
+        OS_NODE_NAME: "{{ inventory_hostname }}"
+        OS_NODE_IP: "{{ os_node_ip }}"
+        OS_ALL_NODE_NAMES: "{{ all_node_names }}"
+        OS_INITIAL_MASTERS: "{{ initial_masters }}"
+        OS_SEED_HOSTS: "{{ seed_hosts }}"
+        OS_TLS_MODE: generate
+        OS_BIND_ADDR: "{{ os_bind_addr | default(omit) }}"
+        OS_JVM_HEAP_MB: "{{ os_jvm_heap_mb | default(omit) }}"
+        OS_ADMIN_PASSWORD: "{{ os_admin_password }}"
+        OPENSEARCH_VERSION: "{{ opensearch_version | default('latest') }}"
+        OPENSEARCH_REPO_CHANNEL: "{{ opensearch_repo_channel | default('3.x') }}"
+        INSTALL_DASHBOARDS: "{{ install_dashboards | default('true') }}"
+      register: join_install
+      changed_when: "'Done.' in join_install.stdout"
+
+# ---------------------------------------------------------------------------
+# Play 5: clean the CA private key off the controller
+# ---------------------------------------------------------------------------
+- name: Clean up CA material from the controller
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Remove the temporary CA copy
+      when: os_topology | default('cluster') == 'cluster'
+      ansible.builtin.file:
+        path: /tmp/opensearch-ca
+        state: absent
