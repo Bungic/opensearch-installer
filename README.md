@@ -1,5 +1,7 @@
 # opensearch-installer
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) ![Bash](https://img.shields.io/badge/Bash-4EAA25?logo=gnubash&logoColor=white) ![OpenSearch](https://img.shields.io/badge/OpenSearch-005EB8?logo=opensearch&logoColor=white)
+
 Install OpenSearch + OpenSearch Dashboards on Ubuntu by answering a few
 questions. One script, three modes:
 
